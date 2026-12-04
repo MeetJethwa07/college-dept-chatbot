@@ -540,7 +540,8 @@
 
         </div>
 
-        <iframe src="{{ url_for('index') }}" title="KJSIT Support Bot"></iframe>
+        {% set chat_document %}{% include "index.html" %}{% endset %}
+        <iframe srcdoc="{{ chat_document | forceescape }}" title="KJSIT Support Bot"></iframe>
 
     </div>
 
