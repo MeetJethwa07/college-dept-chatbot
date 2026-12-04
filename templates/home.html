@@ -530,17 +530,17 @@
     </div>
 
     <div id="chatbot-btn">💬</div>
-    <div id="chatbot-popup">
+    <div id="chatbot-popup" style="display: flex">
 
         <div class="chat-header">
 
             <span>Department Assistant</span>
 
-            <button onclick="closeChat()">✕</button>
+            <button aria-label="Close chatbot" onclick="closeChat()">✕</button>
 
         </div>
 
-        <iframe src="/"></iframe>
+        <iframe src="{{ url_for('index') }}" title="KJSIT Support Bot"></iframe>
 
     </div>
 

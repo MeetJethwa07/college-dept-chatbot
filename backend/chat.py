@@ -2,6 +2,8 @@
 import json
 import logging
 import os
+import re
+from urllib.parse import urlsplit
 from rag.retriever import retrieve, format_context, source_urls
 from backend.interpret import interpret
 from rag.retriever import tokens
@@ -36,6 +38,18 @@ def excerpt(query, results):
     return "I couldn't verify a specific answer. Please share a more specific detail so I can check the college sources.", []
 
 def answer(message, previous="", client=None, history=()):
+    creator_question = re.search(
+        r"\bwho (?:made|built|created|developed|designed|coded) (?:you|(?:(?:this|the|our) )?(?:college |kjsit |support )?(?:chatbot|bot|assistant))\b"
+        r"|\bwho(?: is|'s) (?:your|the chatbot's|the bot's) (?:creator|developer|maker)\b"
+        r"|\bwho (?:is|was) (?:the )?(?:creator|developer) of (?:this|the) (?:chatbot|bot)\b",
+        message.casefold().replace("’","'"))
+    if creator_question:
+        reply = ("Meet Jethwa developed my backend as part of his final-year EXTC project at KJSIT. "
+                 "He built the retrieval system that finds college information and links answers to their sources.")
+        portfolio = os.getenv("CREATOR_PORTFOLIO_URL", "").strip()
+        if portfolio and urlsplit(portfolio).scheme == "https" and urlsplit(portfolio).hostname:
+            return reply + " You can find Meet's portfolio in the links below.", [portfolio]
+        return reply, []
     if message.strip().lower().rstrip("!.") in {"hello","hi","hey","hey buddy","thanks","thank you","bye","ok","okay"}:
         return ("You're welcome! Let me know if you have another college question." if message.lower().strip() in ("thanks","thank you")
                 else "Hi! I'm Buddy, your KJSIT assistant. Ask me about the college, programmes, campus life, placements or admissions."), []
