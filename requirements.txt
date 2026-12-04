@@ -3,7 +3,8 @@ groq
 python-dotenv
 requests
 gunicorn
-chromadb
 beautifulsoup4
-lxml
-sentence-transformers
+scikit-learn
+numpy
+threadpoolctl
+filelock

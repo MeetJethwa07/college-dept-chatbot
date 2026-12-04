@@ -1,120 +1,116 @@
-"""
-retriever.py — Production-grade RAG retrieval layer for KJSIT Chatbot
-"""
- 
-from rag.vector_store import query_documents_with_scores
- 
-# ── Tuning knobs ──────────────────────────────────────────────────────────────
-MAX_DISTANCE      = 0.80   # Cosine distance threshold
-TOP_K_RETURN      = 3      # Final number of chunks to return to LLM
-MIN_CHUNK_CHARS   = 60     # Skip chunks that are too short to be meaningful
-DEDUP_SIMILARITY  = 0.92   # If two chunks share >92% of words, drop the lower-scored one
-DEPT_KNOWLEDGE_BOOST = 0.35  # Subtract from distance for dept_knowledge chunks
-# ─────────────────────────────────────────────────────────────────────────────
- 
- 
-def _is_dept_knowledge(meta: dict) -> bool:
-    source = meta.get("source", "")
-    return "dept_knowledge" in source.lower()
- 
- 
-def _jaccard_similarity(text_a: str, text_b: str) -> float:
-    set_a = set(text_a.lower().split())
-    set_b = set(text_b.lower().split())
-    if not set_a or not set_b:
-        return 0.0
-    return len(set_a & set_b) / len(set_a | set_b)
- 
- 
-def _deduplicate(chunks):
-    kept = []
-    for doc, meta, score in chunks:
-        is_dup = any(
-            _jaccard_similarity(doc, existing_doc) >= DEDUP_SIMILARITY
-            for existing_doc, _, _ in kept
-        )
-        if not is_dup:
-            kept.append((doc, meta, score))
-    return kept
- 
- 
-def retrieve(query: str):
-    if not query or not query.strip():
+"""Evidence retrieval: local sections + website snapshot + optional semantic search."""
+import json
+import logging
+import math
+import re
+from collections import Counter
+from pathlib import Path
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parents[1]
+LOG = logging.getLogger(__name__)
+STOP = set("a an the is are was were of in on at to for from and or what who how where when which can i me my tell about please does do it its kjsit college".split())
+
+def tokens(text):
+    return [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOP]
+
+def safe_source(source):
+    parsed = urlparse(source)
+    return parsed.scheme == "https" and parsed.netloc == "kjsit.somaiya.edu.in"
+
+def local_documents():
+    from rag.web_store import documents, notices
+    docs = []
+    for file in (ROOT/"dept_knowledge.txt", ROOT/"rag"/"faculty_notes.txt"):
+        for section in re.split(r"\n\s*\n",file.read_text(encoding="utf-8")):
+            if section.strip():
+                docs.append((section.strip(),{"source":file.name}))
+    for n in notices():
+        docs.append((f"College notice: {n['title']} ({n['posted_on']})\n{n['description']}",{"source":"College noticeboard"}))
+    managed = documents()
+    docs.extend(managed)
+    current = {meta["source"] for _, meta in managed}
+    snapshot = ROOT / "rag" / "website_snapshot.json"
+    if snapshot.exists():
+        for item in json.loads(snapshot.read_text(encoding="utf-8")):
+            if safe_source(item["source"]) and item["source"].split("?")[0].rstrip("/") not in current:
+                docs.append((item["text"], {"source": item["source"]}))
+    return docs
+
+def lexical_rank(query, docs):
+    terms = set(tokens(query))
+    if not terms or not docs:
         return []
- 
-    # Step 1: Fetch a large pool — enough to always include dept_knowledge chunks
-    all_results = query_documents_with_scores(query, top_k=50)
-    if not all_results:
+    counts = [Counter(tokens(doc)) for doc, _ in docs]
+    avg = sum(map(lambda c: sum(c.values()), counts)) / len(counts) or 1
+    idf = {t: math.log(1 + (len(counts) - sum(t in c for c in counts) + .5) /
+                         (sum(t in c for c in counts) + .5)) for t in terms}
+    ranked = []
+    for (doc, meta), c in zip(docs, counts):
+        score = sum(idf[t] * c[t] * 2.2 / (c[t] + 1.2 * (.25 + .75 * sum(c.values()) / avg))
+                    for t in terms if c[t])
+        coverage = len(terms & c.keys()) / len(terms)
+        if score > 0:
+            heading = set(tokens(doc.splitlines()[0])) if meta.get("source") == "dept_knowledge.txt" or meta.get("managed") else set()
+            heading_bonus = 2.0 if heading and heading <= terms else 1.0
+            official_bonus = 2.5 if meta.get("managed") and terms & heading else 1.0
+            ranked.append((doc, meta, score * (.5 + coverage) * heading_bonus * official_bonus))
+    return sorted(ranked, key=lambda item: item[2], reverse=True)
+
+def retrieve(query, *, semantic=True, top_k=5):
+    if not tokens(query):
         return []
- 
-    # Step 2: Separate dept_knowledge vs website chunks
-    dept_chunks    = [(doc, meta, dist) for doc, meta, dist in all_results if _is_dept_knowledge(meta)]
-    website_chunks = [(doc, meta, dist) for doc, meta, dist in all_results if not _is_dept_knowledge(meta)]
- 
-    # Step 3: Always take top 2 dept_knowledge chunks if they exist
-    top_dept = dept_chunks[:2]
- 
-    # Step 4: Fill remaining slots with website chunks
-    combined = top_dept + website_chunks
- 
-    # Step 5: Filter by distance and min length
-    filtered = [
-        (doc, meta, dist)
-        for doc, meta, dist in combined
-        if dist <= MAX_DISTANCE and len(doc.strip()) >= MIN_CHUNK_CHARS
+    # Expand domain aliases before both ranking methods, preserving the original query.
+    expanded = query.lower()
+    aliases = [
+        (r"\bhead of (?:the )?(?:college|institute)\b", "principal"),
+        (r"\bhead of (?:the )?department\b", "HOD"),
+        (r"\b(?:fees|tuition|fee)\b", "fee structure"),
+        (r"\b(?:get admitted|join the college)\b", "admission process"),
     ]
- 
-    if not filtered:
-        return []
- 
-    # Step 6: Apply boost to dept_knowledge chunks so they rank first
-    boosted = []
-    for doc, meta, dist in filtered:
-        if _is_dept_knowledge(meta):
-            dist = max(0.0, dist - DEPT_KNOWLEDGE_BOOST)
-        boosted.append((doc, meta, dist))
- 
-    # Step 7: Sort best-first
-    boosted.sort(key=lambda x: x[2])
- 
-    # Step 8: Deduplicate
-    deduped = _deduplicate(boosted)
- 
-    # Step 9: Convert distance to relevance score
-    final = []
-    for doc, meta, dist in deduped[:TOP_K_RETURN]:
-        relevance = round(1.0 - (dist / 2.0), 4)
-        final.append((doc, meta, relevance))
- 
-    return final
- 
- 
-def retrieve_as_context(query: str, max_chars_per_chunk: int = 1800) -> str:
-    results = retrieve(query)
-    if not results:
-        return ""
- 
-    chunks = []
-    seen_sources = set()
- 
-    for doc, meta, score in results:
-        source = meta.get("source", "unknown")
-        trimmed = doc[:max_chars_per_chunk].strip()
-        label = f"[Source: {source} | Relevance: {score:.2f}]"
- 
-        if source not in seen_sources:
-            chunks.append(f"{label}\n{trimmed}")
-            seen_sources.add(source)
- 
-    return "\n\n---\n\n".join(chunks)
- 
- 
-def retrieve_source_urls(query: str) -> list[str]:
-    results = retrieve(query)
-    seen = []
-    for _, meta, _ in results:
-        url = meta.get("source", "")
-        if url and url not in seen:
-            seen.append(url)
-    return seen
- 
+    for pattern, synonym in aliases:
+        if re.search(pattern, expanded):
+            query += " " + synonym
+    docs = local_documents()
+    lexical = lexical_rank(query, docs)[:20]
+    # Rank fusion uses rankings, not incompatible raw BM25/cosine scores.
+    ranks = {}
+    def add(items, weight):
+        for index, (doc, meta, _) in enumerate(items):
+            key = (doc.strip(), meta.get("source", ""))
+            if key not in ranks:
+                ranks[key] = [doc, meta, 0.0]
+            ranks[key][2] += weight / (10 + index)
+    add(lexical, 1.0)
+    if semantic:
+        try:
+            from rag.semantic import search
+            add(search(query,docs),1.0)
+        except Exception:
+            LOG.warning("Semantic retrieval unavailable; using lexical evidence", exc_info=True)
+    selected = []
+    for doc, meta, score in sorted(ranks.values(), key=lambda x: x[2], reverse=True):
+        if len(doc.strip()) < 25:
+            continue
+        words = set(tokens(doc))
+        if any(len(words & other) / max(1, len(words | other)) > .85 for _, _, _, other in selected):
+            continue
+        selected.append((doc, meta, score, words))
+        if len(selected) == top_k:
+            break
+    return [(doc, meta, score) for doc, meta, score, _ in selected]
+
+def format_context(results, max_chars_per_chunk=1800):
+    return "\n\n".join(f"[E{i}] {meta.get('source', 'local')}\n{doc[:max_chars_per_chunk]}"
+                       for i, (doc, meta, _) in enumerate(results, 1))
+
+def source_urls(results, evidence_ids=None):
+    return list(dict.fromkeys(meta.get("source", "") for i, (_, meta, _) in enumerate(results, 1)
+                             if (evidence_ids is None or i in evidence_ids)
+                             and safe_source(meta.get("source", ""))))
+
+def retrieve_as_context(query, max_chars_per_chunk=1800):
+    return format_context(retrieve(query), max_chars_per_chunk)
+
+def retrieve_source_urls(query):
+    return source_urls(retrieve(query))
