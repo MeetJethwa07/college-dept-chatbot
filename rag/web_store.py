@@ -60,3 +60,24 @@ def delete_notice(notice_id):
         items[:] = [r for r in items if r["id"] != notice_id]
         return True
     update(NOTICES,[],remove)
+
+
+def replace_pages(pages, path=PAGES):
+    """Publish one complete crawl under the same writer lock as incremental updates."""
+    seen = set()
+    unique = {}
+    for url, sections in pages.items():
+        fresh = []
+        for section in sections:
+            if section.strip() and section not in seen:
+                fresh.append(section)
+                seen.add(section)
+        if fresh:
+            unique[url] = fresh
+    if not unique:
+        raise ValueError("Cannot publish an empty crawl")
+    def replace(current):
+        current.clear()
+        current.update(unique)
+        return True
+    return update(path, {}, replace)

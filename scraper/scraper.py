@@ -7,7 +7,7 @@ from urllib.parse import urljoin, urlsplit
 from bs4 import BeautifulSoup
 import requests
 
-from rag.web_store import save_page
+from rag.web_store import replace_pages
 
 BASE_URL = "https://kjsit.somaiya.edu.in/en/"
 ADMISSIONS = [urljoin(BASE_URL, "admission/" + track + "-year-bachelor-of-engineering")
@@ -20,7 +20,8 @@ def canonical(base, href):
     path = parts.path.rstrip("/")
     if not (path == "/en" or path.startswith("/en/")) or "." in path.split("/")[-1]:
         return None
-    return "https://" + parts.netloc + path + ("/" if path == "/en" else "")
+    tab = re.fullmatch(r"vthmstablink=vtmhs[0-9]+", parts.query)
+    return "https://" + parts.netloc + path + ("/" if path == "/en" else "") + ("?" + parts.query if tab else "")
 
 def extract(html, url):
     soup = BeautifulSoup(html, "html.parser")
@@ -58,7 +59,8 @@ def crawl(max_pages=80):
     topics = ["introduction","programme/electronics-and-telecommunication-engineering","programme/computer-engineering","placement","about-library","academic-calendar","contact-us","notices","principal-words","examination-overview","student-committees","infrastructure"]
     queue = deque([BASE_URL,*ADMISSIONS,*(urljoin(BASE_URL,topic) for topic in topics)])
     visited = set()
-    refreshed = 0
+    pages = {}
+    failed = set()
     with requests.Session() as session:
         session.headers["User-Agent"] = "KJSIT-Department-Chatbot/1.0"
         while queue and len(visited) < max_pages:
@@ -78,12 +80,15 @@ def crawl(max_pages=80):
                     continue
                 blocks,links = extract(response.content,url)
                 if blocks:
-                    save_page(url,blocks)
-                    refreshed += 1
+                    pages[url] = list(dict.fromkeys(blocks))
                 queue.extend(link for link in links if link not in visited)
             except requests.RequestException as exc:
+                failed.add(url)
                 print(f"{url}: {type(exc).__name__}")
             time.sleep(.25)
-    print(f"Checked {len(visited)} URLs; refreshed {refreshed} pages.")
-    return refreshed
-
+    if BASE_URL not in pages or any(url not in pages for url in ADMISSIONS) or len(failed) > len(pages):
+        print("Crawl incomplete; previous corpus retained.")
+        return 0
+    replace_pages(pages)
+    print(f"Processed {len(pages)} pages with content and published deduplicated sections. Failed URLs: {len(failed)}.")
+    return len(pages)

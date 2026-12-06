@@ -3,4 +3,4 @@ services:
     name: college-dept-chatbot
     env: python
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn app:app
+    startCommand: gunicorn --timeout 75 app:app

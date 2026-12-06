@@ -54,9 +54,8 @@ class ContextAndRefresh(unittest.TestCase):
         from app import app
         with app.test_client() as browser, patch("app.groq_client",None):
             data = browser.post("/chat",json={"message":"wht is admission process"}).get_json()
-            self.assertIn("Apply Now",data["reply"])
-            self.assertIn("\n- ",data["reply"])
-            self.assertTrue(any("/admission/" in url for url in data["sources"]))
+            self.assertIn("unavailable",data["reply"])
+            self.assertEqual([],data["sources"])
 
     def test_refresh_replaces_only_successful_url(self):
         with tempfile.TemporaryDirectory() as tmp:

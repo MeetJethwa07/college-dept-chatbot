@@ -1,11 +1,13 @@
 import os
-import re
 from datetime import date
 from rag import web_store
 from html import escape
 from flask import Flask, render_template, request, jsonify, session, redirect, url_for
 from dotenv import load_dotenv
-from groq import Groq
+import hmac
+import time
+from threading import Lock
+from backend.provider import completion, event, make_client, model, state
 from backend.chat import answer
 from backend.interpret import interpret
 
@@ -16,12 +18,52 @@ if not app.secret_key:
     raise RuntimeError('FLASK_SECRET_KEY is not set')
 ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD')
 GROQ_API_KEY = os.getenv('GROQ_API_KEY')
-groq_client = Groq(api_key=GROQ_API_KEY, timeout=15, max_retries=1) if GROQ_API_KEY else None
+groq_client = make_client(GROQ_API_KEY)
 app.config.update(MAX_CONTENT_LENGTH=16384, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax')
 
 @app.get('/health')
 def health():
     return jsonify(status='ok'), 200
+
+probe_lock = Lock()
+next_probe = 0.0
+
+
+@app.post("/health/groq")
+def groq_health():
+    global next_probe
+    token = os.getenv("GROQ_DIAGNOSTIC_TOKEN", "")
+    supplied = request.headers.get("Authorization", "")
+    if not token or not hmac.compare_digest(supplied.encode(), ("Bearer " + token).encode()):
+        return jsonify(status="unauthorized"), 403
+    with probe_lock:
+        now = time.monotonic()
+        if now < next_probe:
+            return jsonify(status="cooldown"), 429
+        next_probe = now + 60
+    try:
+        messages = [{"role":"user","content":'Return JSON {"ok":true}.'}]
+        with completion(groq_client, "diagnostic", messages, 32) as (payload, fields):
+            if payload.get("ok") is not True:
+                raise ValueError("Unexpected probe response")
+        return jsonify(status="success", key_configured=bool(GROQ_API_KEY), request_id=state()["request_id"],
+                       usage_verified=bool(fields["total_tokens"]), **fields)
+    except Exception:
+        return jsonify(status=state().get("failure"), model=model(), key_configured=bool(GROQ_API_KEY),
+                       request_id=state()["request_id"]), 503
+
+
+def chat_reply(reply, sources, method):
+    trace = state()
+    trace["method"] = method
+    event("chat")
+    if trace.get("failure"):
+        reply = "AI processing was unavailable for this turn.\n\n" + reply
+    response = jsonify(reply=escape(reply, quote=False), sources=sources)
+    response.headers["X-Request-ID"] = trace["request_id"]
+    response.headers["X-Response-Method"] = method
+    return response
+
 
 @app.route('/chat', methods=['POST'])
 def chat():
@@ -36,25 +78,22 @@ def chat():
         history = session.get('recent_turns', [])
         previous = session.get("last_question", "")
         plan = interpret(message, previous, history, groq_client)
-        source_request = re.fullmatch(
-            r"(?:(?:please )?(?:show|give|send|share)(?: me)? (?:the |your )?)?(?:sources?|links?|references?|citations?)(?: please)?"
-            r"|(?:from )?where (?:did you (?:get|find)|you (?:got|found)|is) (?:this|that|it|the)(?: information| info| answer)?(?: from)?"
-            r"|what(?:'s| is) (?:the |your )?source(?: for (?:this|that))?",
-            message.lower().strip(" .!?"))
-        if plan[0] == "sources" or source_request:
+        state()["intent"] = plan[0]
+        if plan[0] == "sources":
             links = session.get("answer_sources", [])
             if links:
-                return jsonify(reply="Here are the college pages used for my previous answer.", sources=links)
-            return jsonify(reply="I have no recorded web link for the previous answer.", sources=[])
+                return chat_reply("Here are the links used for my previous answer.", links, "SOURCE_HISTORY")
+            return chat_reply("I have no recorded web link for the previous answer.", [], "SOURCE_HISTORY")
         reply, sources = answer(message, previous, groq_client, history, plan=plan)
-        if plan[0] != 'social' and message.lower() not in {'hi','hello','hey','thanks','thank you','bye','ok','okay'}:
+        if plan[0] != "social" and not state().get("failure"):
             session['answer_sources'] = sources
             session['last_question'] = message[:500]
             session['recent_turns'] = (history + [{'question': message[:150], 'answer': reply[:250]}])[-3:]
         session.pop('chat_history', None)
-        return jsonify(reply=escape(reply, quote=False), sources=sources)
+        method = {"creator":"CREATOR_PROFILE","general":"GENERAL_LLM"}.get(plan[0], "LOCAL_FALLBACK" if state()["fallback"] else "LLM")
+        return chat_reply(reply, sources, state().get("method", method))
     except Exception:
-        app.logger.exception('Chat request failed')
+        event('chat', method='internal_error')
         return jsonify(reply='Something went wrong. Please try again later.', sources=[]), 500
 
 # ================= ADMIN ROUTES =================

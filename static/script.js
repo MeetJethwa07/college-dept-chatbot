@@ -72,7 +72,12 @@ function addMessage(text, sender = "bot") {
 
 // ── Source links pill (clickable toggle) ────────────────────────────────────
 function buildSourcesUI(sources) {
-    if (!sources || sources.length === 0) return null;
+    if (!Array.isArray(sources)) return null;
+    sources = sources.filter(value => {
+        try { return typeof value === "string" && new URL(value).protocol === "https:"; }
+        catch { return false; }
+    });
+    if (!sources.length) return null;
 
     // Wrapper
     const wrapper = document.createElement("div");
