@@ -2,11 +2,12 @@
 vector_store.py — ChromaDB wrapper for KJSIT Chatbot
 """
 
+from pathlib import Path
 import chromadb
 from rag.embedder import get_embedding
 
 # ── Client setup ──────────────────────────────────────────────────────────────
-client = chromadb.PersistentClient(path="./chroma_db")
+client = chromadb.PersistentClient(path=str(Path(__file__).resolve().parents[1] / "chroma_db"))
 
 collection = client.get_or_create_collection(
     name="college_knowledge",

@@ -1,9 +1,11 @@
-from sentence_transformers import SentenceTransformer
+"""Lazy embedding model: structured requests never load Torch."""
+import os
+from functools import lru_cache
 
-# Load lightweight embedding model
-model = SentenceTransformer("all-mpnet-base-v2")
+@lru_cache(maxsize=1)
+def model():
+    from sentence_transformers import SentenceTransformer
+    return SentenceTransformer("all-mpnet-base-v2", local_files_only=os.getenv("RAG_ALLOW_MODEL_DOWNLOAD", "0") != "1")
 
 def get_embedding(text):
-    return model.encode(text).tolist()
-
-# this converts text --> vector(384 dimensions)
+    return model().encode(text, normalize_embeddings=True).tolist()

@@ -1,6 +1,7 @@
 .env
+.local-deps/
+.release-checkout/
 __pycache__/
 *.pyc
-chroma_db/
+.venv/
 venv/
-.env/
