@@ -5,7 +5,7 @@ import os
 import re
 from urllib.parse import urlsplit
 from rag.retriever import retrieve, format_context, source_urls
-from backend.interpret import interpret
+from backend.interpret import interpret, normalize_question
 from rag.retriever import tokens
 
 
@@ -23,7 +23,7 @@ def excerpt(query, results):
     filler = {"get","there","here","some","would","could","should","find","like","know","give","need","want","us","we","you"}
     def words(text):
         return {w.rstrip("s") if len(w)>4 else w for w in tokens(text) if w not in filler}
-    terms = words(query)
+    terms = words(normalize_question(query))
     if terms and terms <= {"fee","structure","fees"}:
         tables = [r for r in results if r[1]["source"].endswith("?vthmstablink=vtmhs9")]
         if len(source_urls(tables)) >= 2:
@@ -33,6 +33,10 @@ def excerpt(query, results):
         heading = lines[0] if len(lines)>1 else ""
         passages = re.split(r"(?<=[.!?])\s+|\n+",doc)
         if terms and terms <= words(heading):
+            if meta.get("managed") and len(lines) > 1:
+                details = re.split(r"(?<=[.!?])\s+(?=[A-Z])", " ".join(lines[1:]))
+                body = "\n".join("- " + item for item in details) if len(details) > 1 else details[0]
+                return f"**{heading}**\n\n{body}", source_urls([(doc,meta,0)])
             return "From the college information on file:\n" + doc[:1200], source_urls([(doc,meta,0)])
         for sentence in passages:
             if terms and terms <= words(sentence) and len(sentence.split()) >= 6 and len(sentence) <= 650:

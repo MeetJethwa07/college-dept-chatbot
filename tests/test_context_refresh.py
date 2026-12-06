@@ -48,6 +48,16 @@ class ContextAndRefresh(unittest.TestCase):
             self.assertEqual(followup["sources"],[url])
             self.assertEqual(llm.chat.completions.create.call_count,3)
 
+    def test_real_retrieval_with_provider_unavailable(self):
+        import os
+        os.environ.setdefault("FLASK_SECRET_KEY", "test-only-secret")
+        from app import app
+        with app.test_client() as browser, patch("app.groq_client",None):
+            data = browser.post("/chat",json={"message":"wht is admission process"}).get_json()
+            self.assertIn("Apply Now",data["reply"])
+            self.assertIn("\n- ",data["reply"])
+            self.assertTrue(any("/admission/" in url for url in data["sources"]))
+
     def test_refresh_replaces_only_successful_url(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"pages.db"
