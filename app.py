@@ -7,6 +7,7 @@ from flask import Flask, render_template, request, jsonify, session, redirect, u
 from dotenv import load_dotenv
 from groq import Groq
 from backend.chat import answer
+from backend.interpret import interpret
 
 load_dotenv()
 app = Flask(__name__)
@@ -17,6 +18,10 @@ ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD')
 GROQ_API_KEY = os.getenv('GROQ_API_KEY')
 groq_client = Groq(api_key=GROQ_API_KEY, timeout=15, max_retries=1) if GROQ_API_KEY else None
 app.config.update(MAX_CONTENT_LENGTH=16384, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax')
+
+@app.get('/health')
+def health():
+    return jsonify(status='ok'), 200
 
 @app.route('/chat', methods=['POST'])
 def chat():
@@ -29,18 +34,20 @@ def chat():
         return jsonify(reply='Please keep your question under 1000 characters.', sources=[]), 400
     try:
         history = session.get('recent_turns', [])
+        previous = session.get("last_question", "")
+        plan = interpret(message, previous, history, groq_client)
         source_request = re.fullmatch(
             r"(?:(?:please )?(?:show|give|send|share)(?: me)? (?:the |your )?)?(?:sources?|links?|references?|citations?)(?: please)?"
             r"|(?:from )?where (?:did you (?:get|find)|you (?:got|found)|is) (?:this|that|it|the)(?: information| info| answer)?(?: from)?"
             r"|what(?:'s| is) (?:the |your )?source(?: for (?:this|that))?",
             message.lower().strip(" .!?"))
-        if source_request:
+        if plan[0] == "sources" or source_request:
             links = session.get("answer_sources", [])
             if links:
                 return jsonify(reply="Here are the college pages used for my previous answer.", sources=links)
             return jsonify(reply="I have no recorded web link for the previous answer.", sources=[])
-        reply, sources = answer(message, session.get('last_question', ''), groq_client, history)
-        if message.lower() not in {'hi','hello','hey','thanks','thank you','bye','ok','okay'}:
+        reply, sources = answer(message, previous, groq_client, history, plan=plan)
+        if plan[0] != 'social' and message.lower() not in {'hi','hello','hey','thanks','thank you','bye','ok','okay'}:
             session['answer_sources'] = sources
             session['last_question'] = message[:500]
             session['recent_turns'] = (history + [{'question': message[:150], 'answer': reply[:250]}])[-3:]

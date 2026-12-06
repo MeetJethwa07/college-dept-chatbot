@@ -26,6 +26,28 @@ class ContextAndRefresh(unittest.TestCase):
             message=SimpleNamespace(content='{"route":"clarify","query":"Which instructor do you mean?"}'))])
         self.assertEqual(answer("Where is their cabin?",previous="Who works here?",client=client)[0],"Which instructor do you mean?")
 
+    def test_misspelled_first_turn_and_source_followup(self):
+        import os
+        os.environ.setdefault("FLASK_SECRET_KEY", "test-only-secret")
+        from app import app
+        llm = Mock()
+        def completion(value):
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(value)))])
+        llm.chat.completions.create.side_effect = [
+            completion({"route":"knowledge","query":"What is the admission process?"}),
+            completion({"reply":"**Admission**\n1. Apply online.","evidence_ids":[1]}),
+            completion({"route":"sources","query":"Sources for the previous reply"}),
+        ]
+        url = "https://kjsit.somaiya.edu.in/en/admission"
+        with app.test_client() as browser, patch("app.groq_client",llm), patch("backend.chat.retrieve",return_value=[
+            ("Apply online.",{"source":url},1.0)]) as search:
+            reply = browser.post("/chat",json={"message":"wht is admision proces?"}).get_json()
+            self.assertEqual(search.call_args.args[0],"What is the admission process?")
+            self.assertEqual(reply["sources"],[url])
+            followup = browser.post("/chat",json={"message":"sorces pls?"}).get_json()
+            self.assertEqual(followup["sources"],[url])
+            self.assertEqual(llm.chat.completions.create.call_count,3)
+
     def test_refresh_replaces_only_successful_url(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"pages.db"

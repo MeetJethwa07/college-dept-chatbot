@@ -490,3 +490,10 @@ body.admin-body select:focus {
     0%, 60%, 100% { transform: translateY(0); }
     30%            { transform: translateY(-6px); }
 }
+.answer-content { line-height: 1.55; overflow-wrap: anywhere; }
+.answer-content p, .answer-content h3, .answer-content ul, .answer-content ol { margin: 0; }
+.answer-content > * + * { margin-top: .55em; }
+.answer-content h3 { font-size: 1.03em; font-weight: 700; color: #123753; }
+.answer-content ul, .answer-content ol { padding-inline-start: 1.45em; }
+.answer-content li + li { margin-top: .28em; }
+.answer-content li::marker { color: #375978; font-weight: 600; }

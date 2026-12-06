@@ -3,13 +3,45 @@ const chatForm   = document.getElementById("chat-form");
 const userInput  = document.getElementById("user-input");
 
 // ── Markdown parser ──────────────────────────────────────────────────────────
-function parseMarkdown(text) {
-    return text
-        .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*(.*?)\*/g,     '<em>$1</em>')
-        .replace(/^- (.+)/gm,      '<li>$1</li>')
-        .replace(/(<li>.*<\/li>)/gs,'<ul>$1</ul>')
-        .replace(/\n/g,            '<br>');
+function renderReply(bubble, text) {
+    const container = document.createElement("div");
+    container.className = "answer-content";
+    let list = null;
+    for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line) { list = null; continue; }
+        const item = line.match(/^(?:([-*])|(\d+)[.)])\s+(.+)$/);
+        let node;
+        let content;
+        if (item) {
+            const tag = item[1] ? "ul" : "ol";
+            if (!list || list.localName !== tag) {
+                list = document.createElement(tag);
+                container.append(list);
+            }
+            node = document.createElement("li");
+            list.append(node);
+            content = item[3];
+        } else {
+            list = null;
+            const heading = line.match(/^#{1,6}\s+(.+)$/);
+            node = document.createElement(heading ? "h3" : "p");
+            container.append(node);
+            content = heading ? heading[1] : line;
+        }
+        for (const part of content.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g)) {
+            const bold = part.startsWith("**") && part.endsWith("**") && part.length > 4;
+            const italic = !bold && part.startsWith("*") && part.endsWith("*") && part.length > 2;
+            const value = bold ? part.slice(2,-2) : italic ? part.slice(1,-1) : part;
+            const plain = value.replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&");
+            if (bold || italic) {
+                const el = document.createElement(bold ? "strong" : "em");
+                el.textContent = plain;
+                node.append(el);
+            } else node.append(document.createTextNode(plain));
+        }
+    }
+    bubble.append(container);
 }
 
 // ── Add message bubble ───────────────────────────────────────────────────────
@@ -23,7 +55,8 @@ function addMessage(text, sender = "bot") {
 
     const bubble = document.createElement("div");
     bubble.classList.add("bubble");
-    bubble.innerHTML = sender === "bot" ? parseMarkdown(text) : text;
+    if (sender === "bot") renderReply(bubble, text);
+    else bubble.textContent = text;
 
     if (sender === "user") {
         msg.appendChild(bubble);
@@ -135,7 +168,7 @@ chatForm.addEventListener("submit", async (e) => {
 
         const bubble = document.createElement("div");
         bubble.classList.add("bubble");
-        bubble.innerHTML = parseMarkdown(replyText);
+        renderReply(bubble, replyText);
 
         msg.appendChild(avatar);
         msg.appendChild(bubble);
