@@ -50,6 +50,17 @@ class BackendTests(unittest.TestCase):
             self.assertNotIn("Invented", reply)
             self.assertEqual(sources, [])
 
+    def test_general_answer_for_empty_and_irrelevant_evidence(self):
+        client = Mock()
+        client.chat.completions.create.return_value = SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content='{"mode":"general","reply":"A stack uses last-in, first-out order.","evidence_ids":[]}'))])
+        for hits in ([], [("College library hours", {"source":"https://kjsit.somaiya.edu.in/en/library"}, .4)]):
+            with self.subTest(hits=hits), patch("backend.chat.retrieve",return_value=hits):
+                reply, urls = answer("Explain a stack",client=client,plan=("knowledge","Explain a stack"))
+                self.assertIn("General answer",reply)
+                self.assertIn("last-in",reply)
+                self.assertEqual(urls,[])
+
     def test_api(self):
         os.environ.setdefault("FLASK_SECRET_KEY", "test-only-secret")
         from app import app
